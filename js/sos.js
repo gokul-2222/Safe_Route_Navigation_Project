@@ -7,17 +7,47 @@ let sirenInterval = null;
 let countdownInterval = null;
 let isSirenMuted = false;
 
-// Default Contacts (Indian Helplines)
+// Default Contacts (Indian Helplines & Personal Settings)
 const DEFAULT_CONTACTS = [
-    { name: "Women Helpline (India)", phone: "1091" },
-    { name: "National Emergency Helpline", phone: "112" }
+    { name: "Mom", phone: "9876543210" },
+    { name: "Local Security Office", phone: "6123456789" },
+    { name: "National Emergency / ERSS", phone: "100" },
+    { name: "Women Helpline", phone: "181" }
 ];
 
 // Initialize Contacts in LocalStorage
 export function initContacts() {
     const existing = localStorage.getItem('safepath_contacts');
-    if (!existing) {
+    if (!existing || !existing.includes("Mom")) {
         localStorage.setItem('safepath_contacts', JSON.stringify(DEFAULT_CONTACTS));
+    } else {
+        try {
+            const contacts = JSON.parse(existing);
+            let modified = false;
+            contacts.forEach(c => {
+                if (c.name.toLowerCase() === "mom" && !/^[6-9]\d{9}$/.test(c.phone)) {
+                    c.phone = "9876543210";
+                    modified = true;
+                }
+                if (c.name.toLowerCase().includes("security") && !/^[6-9]\d{9}$/.test(c.phone)) {
+                    c.phone = "6123456789";
+                    modified = true;
+                }
+                if ((c.phone === "112" || c.phone === "+91100" || c.phone === "+91112" || c.phone === "100") && c.name.includes("ERSS")) {
+                    c.phone = "100";
+                    modified = true;
+                }
+                if ((c.phone === "1091" || c.phone === "+91181" || c.phone === "+911091" || c.phone === "181") && c.name.includes("Women")) {
+                    c.phone = "181";
+                    modified = true;
+                }
+            });
+            if (modified) {
+                localStorage.setItem('safepath_contacts', JSON.stringify(contacts));
+            }
+        } catch (e) {
+            localStorage.setItem('safepath_contacts', JSON.stringify(DEFAULT_CONTACTS));
+        }
     }
 }
 
@@ -145,12 +175,12 @@ export function toggleSirenMute() {
 }
 
 // Log SOS alert in Local History
-export function logSOSAlert(coords, address = "Times Square, NY") {
+export function logSOSAlert(coords, address = "Benz Circle, Vijayawada") {
     const logs = JSON.parse(localStorage.getItem('safepath_sos_logs') || '[]');
     const newLog = {
         id: 'sos-' + Date.now(),
         timestamp: new Date().toISOString(),
-        coords: coords ? [coords.lat, coords.lng] : [40.7580, -73.9855],
+        coords: coords ? [coords.lat, coords.lng] : [16.5062, 80.6480],
         address: address
     };
     logs.unshift(newLog);

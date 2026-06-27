@@ -1,6 +1,6 @@
 // SafePath Live Tracking & Location Sharing Module
 import { getMap, recenterMap } from './map.js';
-import { getDistance } from './routing.js';
+import { getDistance, formatDuration } from './routing.js';
 import { policeStations, wellLitPoints, transitHubs } from './mockData.js';
 
 let trackingInterval = null;
@@ -11,14 +11,37 @@ let onProgressUpdate = null;
 let onSafetyAlert = null;
 let onJourneyFinished = null;
 
+// Interpolate coordinate list to provide smooth walking steps
+function interpolateCoordinates(coords, numSteps = 25) {
+    if (coords.length < 2) return coords;
+    
+    const interpolated = [];
+    const segments = coords.length - 1;
+    const stepsPerSegment = Math.max(2, Math.round(numSteps / segments));
+    
+    for (let i = 0; i < segments; i++) {
+        const start = coords[i];
+        const end = coords[i + 1];
+        
+        for (let j = 0; j < stepsPerSegment; j++) {
+            const t = j / stepsPerSegment;
+            interpolated.push([
+                start[0] + (end[0] - start[0]) * t,
+                start[1] + (end[1] - start[1]) * t
+            ]);
+        }
+    }
+    interpolated.push(coords[coords.length - 1]);
+    return interpolated;
+}
+
 // Start Journey Simulation
-export function startJourneySimulation(route, onProgress, onAlert, onFinished) {
+export function startJourneySimulation(route, onProgress, onAlert, onFinished, resumeIndex = 0) {
     if (trackingInterval) {
         stopJourneySimulation();
     }
 
     journeyRoute = route;
-    currentCoordsIndex = 0;
     onProgressUpdate = onProgress;
     onSafetyAlert = onAlert;
     onJourneyFinished = onFinished;
@@ -34,15 +57,26 @@ export function startJourneySimulation(route, onProgress, onAlert, onFinished) {
         iconAnchor: [12, 12]
     });
 
-    const startCoords = route.coordinates[0];
+    // Interpolate coordinate lists to ensure a paced simulation of ~25 steps
+    const coordinates = interpolateCoordinates(route.coordinates, 25);
+    
+    currentCoordsIndex = Math.min(resumeIndex, coordinates.length - 1);
+    const startCoords = coordinates[currentCoordsIndex];
+    
     simulatedUserMarker = L.marker(startCoords, { icon }).addTo(map);
     simulatedUserMarker.bindPopup("<strong>My Live Location</strong><br>Status: Navigating Safely").openPopup();
     
     recenterMap(startCoords, 16);
 
-    // Simulate stepping along the coordinate array
-    const stepDuration = 1800; // ms per node step
-    const coordinates = route.coordinates;
+    // Persist tracking state to localStorage to prevent lost state during tab switching or reloads
+    const journeyState = {
+        route: route,
+        currentCoordsIndex: currentCoordsIndex
+    };
+    localStorage.setItem('safepath_active_journey', JSON.stringify(journeyState));
+
+    // Simulate stepping along the coordinate array to complete in exactly 5 minutes (300,000 ms)
+    const stepDuration = Math.round(300000 / coordinates.length);
 
     trackingInterval = setInterval(() => {
         currentCoordsIndex++;
@@ -66,16 +100,31 @@ export function startJourneySimulation(route, onProgress, onAlert, onFinished) {
             recenterMap(nextCoords, 16);
         }
 
+        // Save progress index to localStorage
+        const savedStateStr = localStorage.getItem('safepath_active_journey');
+        if (savedStateStr) {
+            const savedState = JSON.parse(savedStateStr);
+            savedState.currentCoordsIndex = currentCoordsIndex;
+            localStorage.setItem('safepath_active_journey', JSON.stringify(savedState));
+        }
+
         // Calculate progress percentage
         const progressPct = Math.round((currentCoordsIndex / (coordinates.length - 1)) * 100);
         
         // Estimate remaining duration
         const pctRemaining = (coordinates.length - 1 - currentCoordsIndex) / (coordinates.length - 1);
         const remDurationSec = Math.round(route.duration * pctRemaining);
-        const remDurationMin = Math.ceil(remDurationSec / 60);
+        const remDurationFormatted = formatDuration(remDurationSec);
+
+        // Calculate exact remaining distance
+        let remDist = 0;
+        for (let idx = currentCoordsIndex; idx < coordinates.length - 1; idx++) {
+            remDist += getDistance(coordinates[idx], coordinates[idx + 1]);
+        }
+        const remDistFormatted = remDist >= 1000 ? `${(remDist / 1000).toFixed(1)} km` : `${Math.round(remDist)} m`;
 
         if (onProgressUpdate) {
-            onProgressUpdate(progressPct, remDurationMin);
+            onProgressUpdate(progressPct, remDurationFormatted, remDistFormatted);
         }
 
         // Perform active proximity scans for safety milestones
@@ -99,6 +148,9 @@ export function stopJourneySimulation() {
 
     journeyRoute = null;
     currentCoordsIndex = 0;
+    
+    // Clear persisted journey
+    localStorage.removeItem('safepath_active_journey');
 }
 
 // Active Safety Milestone Checks during journey

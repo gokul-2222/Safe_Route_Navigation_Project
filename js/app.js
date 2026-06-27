@@ -11,7 +11,7 @@ import {
     repopulateSafetyLayers,
     setMapTileStyle
 } from './map.js';
-import { getRoutes, drawRoutesOnMap } from './routing.js';
+import { getRoutes, drawRoutesOnMap, formatDuration } from './routing.js';
 import { setDynamicSafetyData } from './mockData.js';
 import { 
     initContacts, 
@@ -40,7 +40,7 @@ const state = {
     selectedRouteId: null,
     activeJourneyRoute: null,
     isSirenMuted: false,
-    currentLocation: [40.7580, -73.9855] // Default Manhattan
+    currentLocation: [16.5062, 80.6480] // Default Vijayawada, AP
 };
 
 // DOM Elements
@@ -91,7 +91,7 @@ document.addEventListener("DOMContentLoaded", () => {
         renderContactsList();
         renderSOSHistoryList();
 
-        const toastMsg = lang === 'hi' ? "भाषा बदल दी गई है।" : lang === 'ta' ? "மொழி மாற்றப்பட்டது." : lang === 'kn' ? "ಭಾಷೆಯನ್ನು ಬದಲಾಯಿಸಲಾಗಿದೆ." : "Language changed.";
+        const toastMsg = lang === 'hi' ? "भाषा बदल दी गई है।" : lang === 'ta' ? "மொழி மாற்றப்பட்டது." : lang === 'kn' ? "ಭಾಷೆಯನ್ನು ಬದಲಾಯಿಸಲಾಗಿದೆ." : lang === 'te' ? "భాష మార్చబడింది." : "Language changed.";
         showToast(toastMsg);
     });
     
@@ -100,6 +100,9 @@ document.addEventListener("DOMContentLoaded", () => {
 
     // 6. Check Spectator Link parameters
     checkUrlParameters();
+
+    // 7. Check active journey to resume
+    checkActiveJourneyToResume();
 });
 
 // Initialize DOM cache
@@ -220,12 +223,12 @@ function setupEventHandlers() {
                 },
                 (err) => {
                     console.warn(err);
-                    showToast("Location denied. Placing marker at Midtown South.");
-                    const fallback = [40.7525, -73.9926];
+                    showToast("Location denied. Placing marker at Vijayawada.");
+                    const fallback = [16.5062, 80.6480];
                     state.sourceCoords = fallback;
-                    state.sourceAddress = "Midtown South Precinct";
-                    sourceInput.value = "Midtown South Precinct";
-                    setSourceMarker(fallback, "Midtown South Precinct");
+                    state.sourceAddress = "Benz Circle, Vijayawada";
+                    sourceInput.value = "Benz Circle, Vijayawada";
+                    setSourceMarker(fallback, "Benz Circle, Vijayawada");
                     recenterMap(fallback, 15);
                 }
             );
@@ -282,6 +285,13 @@ function setupEventHandlers() {
         const name = nameInput.value.trim();
         const phone = phoneInput.value.trim();
         
+        // Validate 10-digit Indian mobile numbers
+        const indianPhonePattern = /^[6-9]\d{9}$/;
+        if (!indianPhonePattern.test(phone)) {
+            showToast("Please enter a valid 10-digit Indian number starting with 6, 7, 8, or 9.");
+            return;
+        }
+        
         if (name && phone) {
             addContact(name, phone);
             nameInput.value = "";
@@ -328,14 +338,14 @@ function checkUrlParameters() {
         
         // Setup direct spectator mode
         // Set mock locations
-        const src = [40.7505, -73.9934];
-        const dst = [40.7587, -73.9787];
+        const src = [16.5185, 80.6210]; // Vijayawada Junction Railway Station
+        const dst = [16.5062, 80.6635]; // Benz Circle, Vijayawada
         
         state.sourceCoords = src;
         state.destCoords = dst;
         
-        setSourceMarker(src, "Penn Station");
-        setDestinationMarker(dst, "Rockefeller Center");
+        setSourceMarker(src, "Vijayawada Railway Station");
+        setDestinationMarker(dst, "Benz Circle");
 
         // Fetch routes
         getRoutes(src, dst).then(routes => {
@@ -520,7 +530,8 @@ function renderRouteCards(routes) {
     routes.forEach(route => {
         const isSelected = route.id === state.selectedRouteId;
         const distKm = (route.distance / 1000).toFixed(1);
-        const durationMin = Math.round(route.duration / 60);
+        const durationFormatted = formatDuration(route.duration);
+        const vehicleFormatted = formatDuration(Math.round(route.duration / 5.5)); // 5.5x faster in vehicle
         
         // Determine score class
         let scoreClass = "badge-safe";
@@ -533,7 +544,8 @@ function renderRouteCards(routes) {
             <div class="route-info">
                 <span class="route-title">${route.name}</span>
                 <span class="route-meta">
-                    <span><i class="fa-solid fa-person-walking"></i> ${durationMin} mins</span>
+                    <span><i class="fa-solid fa-person-walking"></i> ${durationFormatted}</span>
+                    <span><i class="fa-solid fa-car"></i> ${vehicleFormatted}</span>
                     <span><i class="fa-solid fa-arrows-left-right"></i> ${distKm} km</span>
                 </span>
             </div>
@@ -637,6 +649,81 @@ function resetRoutingState() {
     showToast("Map layers cleared.");
 }
 
+// Check and resume active journey simulation on page load/refresh
+function checkActiveJourneyToResume() {
+    const activeStr = localStorage.getItem('safepath_active_journey');
+    if (activeStr) {
+        try {
+            const journeyState = JSON.parse(activeStr);
+            const route = journeyState.route;
+            
+            // Re-establish state
+            state.routes = [route];
+            state.selectedRouteId = route.id;
+            state.activeJourneyRoute = route;
+            state.sourceCoords = route.coordinates[0];
+            state.destCoords = route.coordinates[route.coordinates.length - 1];
+            state.sourceAddress = "Start Point";
+            state.destAddress = "Destination";
+            
+            // Re-draw on map
+            setSourceMarker(state.sourceCoords, "Start Point");
+            setDestinationMarker(state.destCoords, "Destination");
+            drawRoutesOnMap([route], route.id);
+            
+            // Switch tabs visually to Tracking tab
+            navTabs.forEach(t => t.classList.remove("active"));
+            tabPanes.forEach(p => p.classList.remove("active"));
+
+            const trackingTab = document.querySelector('[data-tab="tracking-tab"]');
+            if (trackingTab) trackingTab.classList.add("active");
+            const trackingPane = document.getElementById("tracking-tab");
+            if (trackingPane) trackingPane.classList.add("active");
+
+            // Toggle active journey panels
+            trackingInactive.style.display = "none";
+            trackingActive.style.display = "block";
+            
+            document.getElementById("track-safety-status").innerText = "SECURE";
+            document.getElementById("track-safety-status").className = "stat-value text-safe";
+            
+            alertFeedList.innerHTML = `
+                <div class="feed-item">
+                    <i class="fa-solid fa-rotate text-info"></i>
+                    <span>Journey state restored from browser history.</span>
+                </div>
+            `;
+
+            // Start simulation from saved index
+            startJourneySimulation(
+                route,
+                // On progress callback
+                (pct, remDurationFormatted, remDistFormatted) => {
+                    document.getElementById("track-progress").style.width = `${pct}%`;
+                    document.getElementById("track-eta").innerText = remDurationFormatted;
+                    const distEl = document.getElementById("track-distance");
+                    if (distEl) distEl.innerText = remDistFormatted;
+                },
+                // On safety alert milestone
+                (message, type) => {
+                    addAlertToFeed(message, type);
+                    showToast(message);
+                },
+                // On finished route
+                () => {
+                    showToast("Destination reached! Safe journey completed.", 5000);
+                    addAlertToFeed("Safe journey completed. Map markers released.", "safe");
+                    endJourneyTracking();
+                },
+                journeyState.currentCoordsIndex
+            );
+        } catch (e) {
+            console.error("Failed to restore active journey:", e);
+            localStorage.removeItem('safepath_active_journey');
+        }
+    }
+}
+
 // Initiate Journey Tracking View
 function initiateJourneyTracking() {
     const selectedRoute = state.routes.find(r => r.id === state.selectedRouteId);
@@ -672,9 +759,11 @@ function initiateJourneyTracking() {
     startJourneySimulation(
         selectedRoute,
         // On progress callback
-        (pct, remMin) => {
+        (pct, remDurationFormatted, remDistFormatted) => {
             document.getElementById("track-progress").style.width = `${pct}%`;
-            document.getElementById("track-eta").innerText = `${remMin} mins`;
+            document.getElementById("track-eta").innerText = remDurationFormatted;
+            const distEl = document.getElementById("track-distance");
+            if (distEl) distEl.innerText = remDistFormatted;
         },
         // On safety alert milestone
         (message, type) => {
@@ -780,7 +869,7 @@ function triggerActiveSOS() {
     // 4. Log alert
     logSOSAlert(
         { lat: currentLoc[0], lng: currentLoc[1] },
-        state.sourceAddress || "Midtown, Manhattan"
+        state.sourceAddress || "Benz Circle, Vijayawada"
     );
 
     showToast("CRITICAL: SOS BEACON ACTIVATED", 5000);
